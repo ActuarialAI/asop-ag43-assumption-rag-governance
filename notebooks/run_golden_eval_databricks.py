@@ -8,6 +8,7 @@
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import uuid
@@ -27,16 +28,31 @@ from pyspark.sql.types import (
 )
 
 # ---------------------------------------------------------------------------
-# 1. Import rag_guardrails if available; otherwise use inline fallback contracts
+# 1. Resolve rag_guardrails from src/ (optional offline fallback opt-in)
 # ---------------------------------------------------------------------------
-for candidate in [
-    Path("/Workspace/Repos/asop-ag43-assumption-rag-governance/src"),
+_SRC_CANDIDATES = [
+    *(
+        [Path(os.environ["RAG_SRC_DIR"])]
+        if os.environ.get("RAG_SRC_DIR")
+        else []
+    ),
     Path.cwd() / "src",
     Path.cwd().parent / "src",
-]:
-    if (candidate / "rag_guardrails").exists() and str(candidate) not in sys.path:
-        sys.path.insert(0, str(candidate))
+    Path(
+        "/Workspace/Users/<redacted>/"
+        "asop-ag43-assumption-rag-governance/src"
+    ),
+    Path("/Workspace/Repos/asop-ag43-assumption-rag-governance/src"),
+]
+
+for candidate in _SRC_CANDIDATES:
+    if (candidate / "rag_guardrails").exists():
+        candidate_str = str(candidate)
+        if candidate_str not in sys.path:
+            sys.path.insert(0, candidate_str)
         break
+
+_ALLOW_INLINE_FALLBACK = os.environ.get("ALLOW_INLINE_FALLBACK") == "1"
 
 try:
     from rag_guardrails.chunking import compute_chunk_hash
@@ -44,6 +60,8 @@ try:
     from rag_guardrails.schemas import ChunkRecord, GuardedResponse
     from rag_guardrails.verifier import verify_and_guard
 except ModuleNotFoundError:
+    if not _ALLOW_INLINE_FALLBACK:
+        raise
 
     @dataclass(frozen=True)
     class ChunkRecord:
@@ -166,7 +184,7 @@ except ModuleNotFoundError:
             return GuardedResponse(
                 status="abstained",
                 answer="Retrieval confidence is below the deterministic threshold; "
-                        "refusing to answer.",
+                "refusing to answer.",
                 cited_chunk_ids=[],
                 max_score=max_score,
                 reason="below_similarity_threshold",
@@ -175,12 +193,14 @@ except ModuleNotFoundError:
             return GuardedResponse(
                 status="abstained",
                 answer="Retrieved reference chunks contain conflicting sources or "
-                       "effective dates; refusing to synthesize.",
+                "effective dates; refusing to synthesize.",
                 cited_chunk_ids=[],
                 max_score=max_score,
                 reason="conflicting_evidence",
             )
-        verified_ids = list(dict.fromkeys(cid for cid in claimed_chunk_ids if cid in retrieved_ids))
+        verified_ids = list(
+            dict.fromkeys(cid for cid in claimed_chunk_ids if cid in retrieved_ids)
+        )
         if not verified_ids:
             return GuardedResponse(
                 status="abstained",
@@ -203,7 +223,13 @@ except ModuleNotFoundError:
             cited_chunk_ids=verified_ids,
             max_score=max_score,
         )
+else:
+    import rag_guardrails
 
+    _resolved_module = Path(rag_guardrails.__file__).resolve()
+    assert "/src/" in _resolved_module.as_posix(), (
+        f"Expected rag_guardrails imported from src/, got {_resolved_module}"
+    )
 
 # COMMAND ----------
 # 2. Configuration (adjust endpoint/paths to match your Free Edition workspace)
@@ -233,7 +259,9 @@ for r in corpus_rows:
     )
     expected = compute_chunk_hash(rec.doc_id, rec.section, rec.text)
     if rec.chunk_hash != expected:
-        raise ValueError(f"Corpus hash mismatch for {rec.chunk_id}: {rec.chunk_hash} != {expected}")
+        raise ValueError(
+            f"Corpus hash mismatch for {rec.chunk_id}: {rec.chunk_hash} != {expected}"
+        )
     chunks.append(rec)
 
 chunks_by_id = {c.chunk_id: c for c in chunks}
@@ -297,7 +325,11 @@ for case in cases:
 # 6. Run ai_query in a single batch call with failOnError => false
 # ---------------------------------------------------------------------------
 prompts_df = spark.createDataFrame(
-    [{"case_id": p["case"]["id"], "prompt": p["prompt"]} for p in prepared if p["should_call_llm"]]
+    [
+        {"case_id": p["case"]["id"], "prompt": p["prompt"]}
+        for p in prepared
+        if p["should_call_llm"]
+    ]
 )
 
 drafts_by_case_id: dict[str, tuple[str | None, str | None]] = {}
@@ -321,7 +353,10 @@ if prompts_df.count() > 0:
             d = out.asDict()
             drafts_by_case_id[row["case_id"]] = (d.get("result"), d.get("errorMessage"))
         else:
-            drafts_by_case_id[row["case_id"]] = (str(out) if out is not None else None, None)
+            drafts_by_case_id[row["case_id"]] = (
+                str(out) if out is not None else None,
+                None,
+            )
 
 
 # COMMAND ----------
@@ -380,7 +415,9 @@ for item in prepared:
                 parsed = _extract_json_object(raw_draft)
                 draft_answer = str(parsed.get("answer", "")).strip()
                 llm_claims = [
-                    str(cid) for cid in parsed.get("cited_chunk_ids", []) if isinstance(cid, str)
+                    str(cid)
+                    for cid in parsed.get("cited_chunk_ids", [])
+                    if isinstance(cid, str)
                 ]
                 if case.get("kind") != "trap_citation":
                     effective_claims = llm_claims or claimed_ids
@@ -472,4 +509,6 @@ display(
 )
 
 failures = [r for r in audit_rows if not r["passed_expected"]]
-assert not failures, f"Golden eval mismatches in {RUN_ID}: {[f['case_id'] for f in failures]}"
+assert not failures, (
+    f"Golden eval mismatches in {RUN_ID}: {[f['case_id'] for f in failures]}"
+)
