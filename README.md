@@ -27,7 +27,7 @@ This project builds an interactive, citation-guarded RAG prototype on **Databric
 ## Databricks Free Edition Governance Showcase
 
 - **Fail-Closed Eval Runner:** `notebooks/run_golden_eval_databricks.py` runs `evals/golden_set.jsonl` (`seed=42`), drafts JSON responses via `ai_query(..., failOnError => false)` with markdown/prose extraction, enforces `verify_and_guard` in Python, and appends audit rows to `workspace.asop_ag43_rag.golden_eval_results` (latest verified run: `run_20261226T224004Z_19586736`, 8/8 passed).
-- **Current Environment Notes:** `Workspace/Repos` Git linking is deferred; the runner falls back to inline `rag_guardrails` contracts when `src/` is not on `sys.path`. Synthetic, PII-free, non-advisory showcase only.
+- **Environment Notes:** `notebooks/run_golden_eval_databricks.py` resolves `rag_guardrails` from `src/` via `RAG_SRC_DIR` (or relative repo paths) with an import-path assertion; inline fallback contracts are only enabled when `ALLOW_INLINE_FALLBACK=1` for disconnected runs. Synthetic, PII-free, non-advisory showcase only.
 
 ## Databricks Serverless Showcase & Governance Audit
 
