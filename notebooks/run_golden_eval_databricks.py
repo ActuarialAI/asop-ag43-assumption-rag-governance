@@ -38,11 +38,8 @@ _SRC_CANDIDATES = [
     ),
     Path.cwd() / "src",
     Path.cwd().parent / "src",
-    Path(
-        "/Workspace/Users/<redacted>/"
-        "asop-ag43-assumption-rag-governance/src"
-    ),
-    Path("/Workspace/Repos/asop-ag43-assumption-rag-governance/src"),
+    Path.cwd().parent.parent / "src",
+    
 ]
 
 for candidate in _SRC_CANDIDATES:
